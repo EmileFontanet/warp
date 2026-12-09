@@ -31,8 +31,11 @@ def fetch_nasa_archive(table='ps', only_default=True, columns=None, params=None)
 
     if only_default:
         query += "+default_flag=1&"
+    elif params is not None:
+        query += "+"
     else:
-        query += "+1=1&"
+        query = query.removesuffix("where")
+        query += "&"
     if params is not None:
         for key, value in params.items():
             query += f"+{key}='{value}'+&"
@@ -61,8 +64,8 @@ def get_columns(table='ps'):
     return df
 
 
-def is_planet_published(pl_names, planet_list=None, only_default=True):
-    from astroquery.simbad import Simbad
+def is_planet_published(pl_names, planet_list=None, only_default=False):
+    from .simbad import select_simbad_server
 
     """
     Check if a planet is published in the NASA Exoplanet Archive.
@@ -74,6 +77,7 @@ def is_planet_published(pl_names, planet_list=None, only_default=True):
     Returns:
         list containing the pl parameters and refs if the planet is published, False otherwise.
         """
+    Simbad = select_simbad_server()
     Simbad.reset_votable_fields()
     Simbad.add_votable_fields('ids')
     if isinstance(pl_names, str):

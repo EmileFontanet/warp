@@ -22,24 +22,30 @@ def download_files(file_list, file_type='all', save_dir='', extract=True, verbos
     if not os.path.exists(save_dir and save_dir != ''):
         os.makedirs(save_dir)
     import tarfile
-    file_type = file_type.lower()
+    if isinstance(file_type, str):
+        file_type = file_type.lower()
     if isinstance(file_list, str):
         file_list = [file_list]
-    Spectroscopy.download_files(
-        file_list, file_type=file_type, output_directory=save_dir)
+    filters = {
+        'file_rootname': {
+            'equal': file_list
+        }
+    }
+    Spectroscopy.download(
+        filters=filters, file_type=file_type, output_directory=save_dir)
 
     if verbose:
         print(f"[INFO] Downloaded {len(file_list)} files to {save_dir}.")
     if extract:
-        if os.path.exists(os.path.join(save_dir, 'spectroscopy_download.tar.gz')) is False:
+        if os.path.exists(os.path.join(save_dir, 'spectroscopy_download.tar')) is False:
             raise FileNotFoundError(
                 f"Downloaded tar.gz file not found in {save_dir}.")
-        with tarfile.open(os.path.join(save_dir, 'spectroscopy_download.tar.gz')) as tar:
+        with tarfile.open(os.path.join(save_dir, 'spectroscopy_download.tar')) as tar:
             tar.extractall(save_dir)
             tar.close()
         if verbose:
             print(f"[INFO] Extracted files in {save_dir}.")
-    os.remove(os.path.join(save_dir, 'spectroscopy_download.tar.gz'))
+    os.remove(os.path.join(save_dir, 'spectroscopy_download.tar'))
 
 
 def download_points(star, instrument=None, do_secular_corr=True,
@@ -162,6 +168,29 @@ def get_dace_id(star, verbose=True, skip_ndrs=True, instrument=None):
                     f'Could not find dace ID for star {star.name} with HD name {name}. Trying other name...')
     raise ValueError(
         f'Could not find DACE ID for star {star.name} with any known name.')
+
+
+def load_hipparcos_astrometry(star):
+    """Loads HIPPARCOS astrometry from dace_query. 
+    As Simbad has faced issues, this tries a first request,
+    and falls back to other servers in case the main Simbad is down
+    Args:
+        star (str): Star's name
+    """
+    from dace_query.astrometry import Astrometry
+    try:
+        astrometry_data = Astrometry.get_hipparcos_timeseries(
+            star, output_format="pandas"
+        )
+    except:
+        from .simbad import select_simbad_server
+        from unittest.mock import patch
+        Simbad = select_simbad_server()
+        with patch("dace_query.astrometry.astrometry.SimbadClass", return_value=Simbad):
+            astrometry_data = Astrometry.get_hipparcos_timeseries(
+                star, output_format="pandas"
+            )
+        return astrometry_data
 
 
 def mad_clip(data, threshold=5, n_iter=3, verbose=True):

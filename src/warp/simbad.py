@@ -4,6 +4,44 @@ import astropy.units as u
 import logging
 
 
+def select_simbad_server(timeout=10):
+    import requests
+    from astropy.table import Table
+    from io import BytesIO
+    from astroquery.simbad import Simbad
+    from astroquery.simbad import conf
+
+    idia = "simbad.idia.ac.za"
+    if idia not in conf.servers_list:
+        conf.servers_list.append(idia)
+
+    for server in ("simbad.cds.unistra.fr", "simbad.harvard.edu", "simbad.idia.ac.za"):
+        try:
+            response = requests.get(
+                f"https://{server}/simbad/sim-tap/sync",
+                params={
+                    "REQUEST": "doQuery",
+                    "LANG": "ADQL",
+                    "FORMAT": "votable",
+                    "QUERY": "SELECT TOP 1 main_id FROM basic",
+                },
+                timeout=timeout,
+            )
+            response.raise_for_status()
+            result = Table.read(BytesIO(response.content), format="votable")
+            if len(result) == 0:
+                continue
+        except Exception as exc:
+            print(f"{server} unavailable: {exc}")
+            continue
+
+        Simbad.server = server
+        print(f"Using {server}")
+        return Simbad
+
+    raise ConnectionError("Neither SIMBAD mirror returned a valid response.")
+
+
 def query_simbad(name, verbose=True):
     from astroquery.simbad import Simbad
 
@@ -40,8 +78,17 @@ def query_simbad(name, verbose=True):
     }
 
 
-def get_ids(star):
+def get_simbad_table(names):
     from astroquery.simbad import Simbad
+    Simbad.reset_votable_fields()
+    Simbad.add_votable_fields('pmra', 'pmdec', 'ra',
+                              'dec', 'plx_value', 'main_id')
+    return Simbad.query_objects(names).to_pandas()
+
+
+def get_ids(star):
+    from .simbad import select_simbad_server
+    Simbad = select_simbad_server()
 
     try:
         result_table = Simbad.query_objectids(star)

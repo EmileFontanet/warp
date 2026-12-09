@@ -224,3 +224,10 @@ def doppler_shift(wave: np.ndarray, rv: float) -> np.ndarray:
 
     wave_shifted = wave + wave * rv / (c / 1e3).value
     return wave_shifted
+
+
+def df_to_csv(df, filename):
+    with open(filename, "w") as f:
+        f.write("\t".join(df.columns) + "\n")
+        f.write("\t".join("-" * len(col) for col in df.columns) + "\n")
+        df.to_csv(f, sep="\t", index=False, header=False)

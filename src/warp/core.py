@@ -3,12 +3,14 @@ from . import dace
 from .stats import mad_clip_mask, weighted_mean
 import pandas as pd
 import numpy as np
+from functools import cached_property
 
 
 class Star:
     def __init__(self, name=None, instrument=None, load_rv=True, load_tess=False, max_erv=30,
                  do_adjust_means=False, do_secular_corr=True, skip_ndrs=False, keep_bad_qc=False, verbose=True,
-                 latest_pipeline=True, filter_columns=True, remove_negative_erv=True, set_ndrs_as_ins=True, simbad_table=None):
+                 latest_pipeline=True, filter_columns=True, remove_negative_erv=True, set_ndrs_as_ins=True, simbad_table=None,
+                 load_gaia_rv=False, load_gaia_astrometry=False, load_gaia_photometry=False):
         """A class instance representing a star. This object allows to download, visualize and analyse RV and 
         photometric data.
 
@@ -18,7 +20,7 @@ class Star:
             load_rv (bool, optional): Whether to download the RV data from DACE or not. Defaults to True.
             load_tess (bool, optional): Wheter to download data from TESS. Defaults to False.
             max_erv (float, optional): The maximum RV uncertainty accepted. Points with a larger error will be discarded. Defaults to 30.
-            do_adjust_means (bool, optional): If true, the weighted average per instrument will be subtracted from the data. Defaults to True.
+            do_adjust_means (bool, optional): If true, the weighted average per instrument will be subtracted from the data. Defaults to False.
             do_secular_corr (bool, optional): If true, the data will be corrected for secular acceleration using Gaia or Simbad. Defaults to True.
             skip_ndrs (bool, optional): If true, points obtained with the new CORALIE drs will be discarded. Defaults to True.
             keep_bad_qc (bool, optional): If true, points which fail the drs QC are kept. Defaults to False.
@@ -35,19 +37,37 @@ class Star:
         self.do_secular_corr = do_secular_corr
         self.skip_ndrs = skip_ndrs
         self.keep_bad_qc = keep_bad_qc
+        self.load_tess = load_tess
         self.did_adjust_means = False
         self.did_secular_corr = False
         self.set_ndrs_as_ins = set_ndrs_as_ins
         self.bad_points = pd.DataFrame()
         self.simbad_table = simbad_table
-        if name is not None and load_rv:
+        self.verbose = verbose
+        self.latest_pipeline = latest_pipeline
+        self.remove_negative_erv = remove_negative_erv
+        self.stars = None
+        self.hip_photometry = None
+        self.asas_sn_data = None
+        self.gaia_astrometry = None
+        self._hip_astrometry = None
+        self.did_gaia_astrometry_binning = False
+        if isinstance(name, str) and load_rv:
             self.load_rv(filter_columns=filter_columns,
                          latest_pipeline=latest_pipeline,
                          remove_negative_erv=remove_negative_erv, verbose=verbose,
                          skip_ndrs=skip_ndrs, set_ndrs_as_ins=set_ndrs_as_ins)
             if self.do_adjust_means:
                 self.adjust_means(verbose=verbose)
-
+        elif isinstance(name, list) and load_rv:
+            self.load_rv_parralel(filter_columns=filter_columns,
+                                  latest_pipeline=latest_pipeline,
+                                  remove_negative_erv=remove_negative_erv, verbose=verbose,
+                                  skip_ndrs=skip_ndrs, set_ndrs_as_ins=set_ndrs_as_ins)
+            if self.do_adjust_means:
+                [s.adjust_means(verbose=verbose) for s in self.stars]
+        if isinstance(name, str) and load_gaia_astrometry:
+            self.load_gaia_astrometry()
         self._ids = None
         return
 
@@ -100,6 +120,70 @@ class Star:
                           set_ndrs_as_ins=set_ndrs_as_ins)
         return
 
+    def download_files(self, file_list='all', file_type='CCF', save_dir='./data', verbose=True, extract=True):
+        from .dace import download_files
+        if file_list == 'all':
+            file_list = self.rv_data.file_rootname.tolist()
+        download_files(file_list, file_type=file_type,
+                       save_dir=save_dir, verbose=verbose, extract=extract)
+
+    def load_asas_sn(self, client=None):
+        from .asassn_wrapper import load_asas_sn
+        self.asas_sn_data = load_asas_sn(self.name, client)
+
+        return
+
+    def asas_sn_periodogram(self, band="g", camera=None, rv_periods=(),
+                            pmin=2, pmax=None):
+        from .asassn_wrapper import asas_sn_periodogram
+        if self.asas_sn_data is None:
+            self.load_asas_sn()
+        asas_sn_periodogram(self.asas_sn_data, self.name, band="g", camera=None, rv_periods=(),
+                            pmin=2, pmax=None)
+
+        return
+
+    def plot_hip_periodogram(self, ax=None, fig=None):
+        from .hipparcos import hipparcos_gls
+        from .hipparcos import plot_hipparcos_periodogram
+        if self.hip_photometry is None:
+            self.load_hip_photometry()
+            if self.hip_photometry is None:
+                print("[WARN] No HIP photometry available, cannot plot periodogram.")
+                return None, None
+
+        period, power, levels = hipparcos_gls(self.hip_photometry)
+        fig, ax = plot_hipparcos_periodogram(
+            period, power, levels, ax=ax, fig=fig)
+        return fig, ax
+
+    def load_rv_parralel(self, filter_columns=True,
+                         latest_pipeline=True,
+                         remove_negative_erv=True, verbose=True,
+                         skip_ndrs=True, set_ndrs_as_ins=True, n_threads=8):
+        from concurrent.futures import ThreadPoolExecutor
+        from tqdm import tqdm
+        if self.simbad_table is None:
+            from .simbad import get_simbad_table
+            self.simbad_table = get_simbad_table(self.name)
+
+        def load_one(star_name):
+            try:
+                return Star(name=star_name, instrument=self.instrument, load_rv=True, load_tess=self.load_tess, max_erv=self.max_erv,
+                            do_adjust_means=self.do_adjust_means, do_secular_corr=self.do_secular_corr, skip_ndrs=self.skip_ndrs,
+                            keep_bad_qc=self.keep_bad_qc, verbose=self.verbose, latest_pipeline=self.latest_pipeline, filter_columns=self.filter_columns,
+                            remove_negative_erv=self.remove_negative_erv, set_ndrs_as_ins=self.set_ndrs_as_ins, simbad_table=self.simbad_table)
+            except Exception as e:
+                if verbose:
+                    print(
+                        f"[WARN] Could not load RV data for {star_name}: {e}")
+                return None
+        with ThreadPoolExecutor(max_workers=n_threads) as pool:
+            self.stars = list(
+                tqdm(pool.map(load_one, self.name), total=len(self.name)))
+
+        return
+
     def do_filtering(self, filter_columns=True, latest_pipeline=True, remove_negative_erv=True, verbose=True, skip_ndrs=True, set_ndrs_as_ins=True):
         if filter_columns:
             self.filter_columns()
@@ -116,33 +200,78 @@ class Star:
                                   origin='negative_rv_err', verbose=verbose, adjust_means=False)
         return
 
-    # def filter_pipeline(self, verbose=True, skip_ndrs=True, set_ndrs_as_ins=True):
-    #     from .utils import get_latest_pipeline
-    #     from .config import coralie_ndrs_pipelines
-    #     if self.rv_data is None:
-    #         print("[WARN] No RV data loaded, cannot filter pipelines.")
-    #         return
-    #     for ins in self.ins.unique():
-    #         accepted_pipeline = get_latest_pipeline(
-    #             ins, self.rv_data[self.ins == ins]['ins_drs_version'].unique(), verbose=verbose, skip_ndrs=skip_ndrs)
-    #         rejected_mask = (self.ins == ins) & (
-    #             ~self.rv_data['ins_drs_version'].isin(accepted_pipeline))
-    #         self.rv_data = self.rv_data[~rejected_mask].copy()
-    #     if set_ndrs_as_ins and not self.skip_ndrs:
-    #         for ins in self.ins.unique():
-    #             if 'COR' in ins:
-    #                 ndrs_mask = (self.ins == ins) & (
-    #                     self.rv_data['ins_drs_version'].isin(coralie_ndrs_pipelines))
-    #                 self.rv_data.loc[ndrs_mask,
-    #                                  'instrument_name'] = ins + '-NDRS'
-    #     return
-
     def filter_columns(self):
         from .config import ignored_cols
         kept_cols = [col for col in self.rv_data.columns if
                      not any(c in col for c in ignored_cols)]
         self.rv_data = self.rv_data[kept_cols].copy()
         return
+
+    def fit_astro_model(self):
+
+        return
+
+    def fit_astro_rv_model(self, hip_jitter=0, gaia_jitter=0, astro_instrument='hip', epoch_rjd=None, N_pla=3, n_lin=0, stellar_jitter=0, fap_threshold=1e-3, periods_init=[],
+                           fix_cor_offsets=False, verbose=True, fit_param=["P", "Marg0", "as", "e", "w", "i", "bigw"], fit_ins_jitter=False,
+                           ref_epoch=None, fit_stellar_jitter=False, min_period=1.1, fwhm=None, bis=None, fit_astro_ins_jitter=False):
+        from .kepmodel_wrapper import rv_astro_model
+        if astro_instrument in ['gaia', 'both'] and not self.did_gaia_astrometry_binning:
+            self.bin_gaia_astrometry()
+        if astro_instrument == 'hip':
+            full_model, rv_model, astro_model = rv_astro_model(
+                self.rv_data, self.hip_astrometry,
+                N_pla=N_pla,
+                hip_jitter=hip_jitter, astro_instrument=astro_instrument, epoch_rjd=epoch_rjd,
+                n_lin=n_lin,
+                stellar_jitter=stellar_jitter,
+                fap_threshold=fap_threshold,
+                periods_init=periods_init,
+                fix_cor_offsets=fix_cor_offsets,
+                fit_param=fit_param,
+                fit_ins_jitter=fit_ins_jitter,
+                ref_epoch=ref_epoch,
+                fit_stellar_jitter=fit_stellar_jitter,
+                verbose=verbose,
+                fwhm=fwhm,
+                bis=bis,
+                fit_astro_ins_jitter=fit_astro_ins_jitter)
+        elif astro_instrument == 'gaia':
+            full_model, rv_model, astro_model = rv_astro_model(
+                self.rv_data, self.gaia_astrometry, gaia_jitter=gaia_jitter, astro_instrument=astro_instrument, epoch_rjd=epoch_rjd,
+                N_pla=N_pla,
+                n_lin=n_lin,
+                stellar_jitter=stellar_jitter,
+                fap_threshold=fap_threshold,
+                periods_init=periods_init,
+                fix_cor_offsets=fix_cor_offsets,
+                fit_param=fit_param,
+                fit_ins_jitter=fit_ins_jitter,
+                ref_epoch=ref_epoch,
+                fit_stellar_jitter=fit_stellar_jitter,
+                verbose=verbose,
+                fwhm=fwhm,
+                bis=bis,
+                fit_astro_ins_jitter=fit_astro_ins_jitter)
+        elif astro_instrument == 'both':
+            astro_data = dict(hip=self.hip_astrometry,
+                              gaia=self.gaia_astrometry)
+            full_model, rv_model, astro_model = rv_astro_model(
+                self.rv_data, astro_data, gaia_jitter=gaia_jitter, hip_jitter=hip_jitter, astro_instrument=astro_instrument, epoch_rjd=epoch_rjd,
+                N_pla=N_pla,
+                n_lin=n_lin,
+                stellar_jitter=stellar_jitter,
+                fap_threshold=fap_threshold,
+                periods_init=periods_init,
+                fix_cor_offsets=fix_cor_offsets,
+                fit_param=fit_param,
+                fit_rv_ins_jitter=fit_ins_jitter,
+                ref_epoch=ref_epoch,
+                fit_stellar_jitter=fit_stellar_jitter,
+                verbose=verbose,
+                fwhm=fwhm,
+                bis=bis,
+                fit_astro_ins_jitter=fit_astro_ins_jitter)
+        return full_model
 
     def compute_periodogram(self, min_period=None, max_period=None):
         from .tseries import gls_periodogram
@@ -183,10 +312,16 @@ class Star:
         self.hip_photometry = query_hip_photometry(hip_number=self.hip[4:])
         return self.hip_photometry
 
-    def load_gaia_nss(self):
-        from .hipparcos import query_gaia_nss
+    def load_hip_astrometry(self):
+        from .dace import load_hipparcos_astrometry
+        if self._hip_astrometry is None:
+            self._hip_astrometry = load_hipparcos_astrometry(self.name)
+        return
 
-        return query_gaia_nss(self.gaia_id)
+    def load_gaia_nss(self, release=4):
+        from .gaia import query_gaia_nss
+
+        return query_gaia_nss(self.gaia_id, release=release)
 
     def load_karvella_companion(self):
         from .hipparcos import get_hip_id, query_kervella_table
@@ -198,7 +333,7 @@ class Star:
             return None
         return query_kervella_table(self.hip.replace("HIP ", ""))
 
-    def clip_rv(self, threshold=5, n_iter=3, groups='instrument_name', ins_list=None, verbose=True, adjust_means=True, inplace=True):
+    def clip_rv(self, threshold=5, n_iter=3, groups='instrument_name', ins_list=None, verbose=True, adjust_means=False, inplace=True):
         if not hasattr(self, 'rv_data'):
             print("[WARN] No RV data loaded, cannot perform MAD clipping.")
             return
@@ -235,31 +370,8 @@ class Star:
                     )
 
         self.did_adjust_means = True
-    # def adjust_means(self, verbose=True, ins_list=None, series=None):
-    #     if series is None:
-    #         series = ['rv',
-    #                   'ccf_bispan', 'ccf_fwhm', 'ccf_contrast']
-    #     if ins_list is None:
-    #         ins_list = self.rv_data.instrument_name.unique()
-    #     if not hasattr(self, 'rv_data'):
-    #         print("[WARN] No RV data loaded, cannot adjust means.")
-    #         return
-    #     for series_ in series:
-    #         for ins in ins_list:
-    #             for drs in self.rv_data[self.rv_data.instrument_name == ins]['drs_id'].unique():
-    #                 for extraction_method in self.rv_data[(self.rv_data.instrument_name == ins) & (self.rv_data['drs_id'] == drs)]['rv_extraction_method'].unique():
-    #                     ins_mask = (self.rv_data.instrument_name == ins) & (
-    #                         self.rv_data['drs_id'] == drs) & (self.rv_data['rv_extraction_method'] == extraction_method)
-    #                     mean_rv, _ = weighted_mean(self.rv_data[series_][ins_mask],
-    #                                                self.rv_data[f'{series_}_err'][ins_mask])
-    #                     self.rv_data.loc[ins_mask, series_] -= mean_rv
-    #                     if verbose:
-    #                         print(
-    #                             f"[INFO] Adjusted mean {series_} for instrument {ins} (DRS version {drs}) by subtracting {mean_rv:.3f} m/s.")
-    #     self.did_adjust_means = True
-    #     return
 
-    def remove_condition(self, condition, origin, verbose=True, adjust_means=True):
+    def remove_condition(self, condition, origin, verbose=True, adjust_means=False):
         """
         Remove rows from rv_data based on a boolean condition.
 
@@ -327,9 +439,11 @@ class Star:
         if self.rv_model is None:
             raise ValueError(
                 'No rv model computed. Compute one using the fit_keplerian method')
-        if planet_index != 'all':
+        if planet_index != 'all' or self.rv_model.nkep == 1:
+            if self.rv_model.nkep == 1:
+                planet_index = 0
             fig, ax = plot_phase_fold(self.rv_model,
-                                      planet_index='planet_index',
+                                      planet_index=planet_index,
                                       fig=fig,
                                       ax=ax,
                                       star_name=self.name,
@@ -359,7 +473,7 @@ class Star:
             return fig, axs
         return fig, ax
 
-    def bin_by_night(self, group_cols=['date_night', 'instrument_name', 'drs_id'], exclude_cols=None, verbose=True):
+    def bin_by_night(self, group_cols=['date_night', 'instrument_name', 'drs_id', 'rv_extraction_method'], exclude_cols=None, verbose=True):
         from .tseries import bin_by_night
         from .config import exclude_cols_bin_by_night
         if exclude_cols is None:
@@ -383,8 +497,12 @@ class Star:
                 self.remove_condition(
                     self.rv_data.instrument_name == ins, origin='single_observation', verbose=verbose, adjust_means=False)
 
-    def fit_keplerian(self, N_pla=3, n_lin=0, stellar_jitter=0, fap_threshold=1e-3, periods_init=[], fix_cor_offsets=False, fit_param=["P", "la0", "K", "sqrtesinw", "sqrtecosw"], fit_ins_jitter=False, ref_epoch=None, fit_stellar_jitter=False, verbose=True):
+    def fit_keplerian(self, N_pla=3, n_lin=0, stellar_jitter=0, fap_threshold=1e-3, periods_init=[], fix_cor_offsets=False, fit_param=["P", "la0", "K", "sqrtesinw", "sqrtecosw"], fit_ins_jitter=False, ref_epoch=None,
+                      fit_stellar_jitter=False, verbose=True, detrend_with=[], include_gaia_rv=False):
         from .kepmodel_wrapper import fit_keplerian
+        fwhm = self.rv_data.ccf_fwhm if 'fwhm' in detrend_with else None
+        bis = self.rv_data.ccf_bispan if 'bis' in detrend_with else None
+
         self.rv_model = fit_keplerian(
             self.t.values,
             self.rv.values,
@@ -400,7 +518,9 @@ class Star:
             fit_ins_jitter=fit_ins_jitter,
             ref_epoch=ref_epoch,
             fit_stellar_jitter=fit_stellar_jitter,
-            verbose=verbose
+            verbose=verbose,
+            fwhm=fwhm,
+            bis=bis
         )
         return self.rv_model
 
@@ -431,7 +551,7 @@ class Star:
         )
         return fig, ax
 
-    def plot_lightcurve(self, lc_file, detrend=False, show_raw=True, show_trend=True, ax=None, fig=None, save_fig=False, show_plot=False, smooth_days=10, **kwargs):
+    def plot_lightcurve(self, lc_file, detrend=True, show_raw=True, show_trend=True, ax=None, fig=None, save_fig=False, show_plot=False, smooth_days=10, show_bad_points=False, **kwargs):
         from .plotting import plot_lightcurve
         if lc_file == 'all':
             lc_files = self.avlb_lightcurves
@@ -447,6 +567,7 @@ class Star:
                     save_fig=save_fig,
                     show_plot=show_plot,
                     smooth_days=smooth_days,
+                    show_bad_points=show_bad_points,
                     **kwargs
                 )
             return fig, ax
@@ -462,6 +583,7 @@ class Star:
                 save_fig=save_fig,
                 show_plot=show_plot,
                 smooth_days=smooth_days,
+                show_bad_points=show_bad_points,
                 **kwargs
             )
         return fig, ax
@@ -473,6 +595,34 @@ class Star:
 
     def set_lc_dir(self, lc_dir):
         self.lc_dir = lc_dir
+
+    def save_rdb(self, output_dir='', columns=("rjd", "rv", "rv_err")):
+        import os
+        for instrument, data in self.rv_data.groupby("instrument_name"):
+            out_f = os.path.join(output_dir, f'{self.name}_{instrument}.rdb')
+            if not os.path.exists(os.path.dirname(out_f)):
+                os.makedirs(os.path.dirname(out_f), exist_ok=True)
+            with open(out_f, "w") as f:
+                f.write("rjd\tvrad\tsvrad\n---\t----\t-----\n")
+                data[list(columns)].to_csv(
+                    f, sep="\t", index=False, header=False)
+        return
+
+    def bin_gaia_astrometry(self, force=False):
+        from .gaia import gaia_astrometry_binning
+        if self.gaia_astrometry is None:
+            self.load_gaia_astrometry()
+        if self.did_gaia_astrometry_binning and not force:
+            print('Binning already done')
+            return
+        elif self.did_gaia_astrometry_binning and force:
+            self.gaia_astrometry = gaia_astrometry_binning(
+                self.raw_gaia_astrometry)
+            return
+        self.raw_gaia_astrometry = self.gaia_astrometry.copy()
+        self.gaia_astrometry = gaia_astrometry_binning(self.gaia_astrometry)
+        self.did_gaia_astrometry_binning = True
+        return
 
     @property
     def rv(self):
@@ -533,6 +683,12 @@ class Star:
         return mad_dict
 
     @property
+    def hip_astrometry(self):
+        if self._hip_astrometry is None:
+            self.load_hip_astrometry()
+        return self._hip_astrometry
+
+    @property
     def rms_by_ins(self):
         if self.rv_data is None:
             return None
@@ -591,3 +747,73 @@ class Star:
             self.lc_dir = 'data/'
         lcs = glob(f"{self.lc_dir}/{self.name.replace(' ', '')}/*.fits")
         return lcs
+
+    @cached_property
+    def gaia_dr4_id(self):
+        from .gaia import query_gaia_dr4_id
+        return query_gaia_dr4_id(self.gaia_id)
+
+    def _load_gaia_epoch(self, attr, product, force=False, max_retries=10):
+        from .gaia import download_gaia_epoch
+        if getattr(self, attr, None) is None or force:
+            try_no = 0
+            while try_no < max_retries:
+                try:
+                    setattr(self, attr, download_gaia_epoch(
+                        self.gaia_dr4_id, product))
+                    break
+                except Exception as e:
+                    try_no += 1
+                    print(e)
+                    print(f"Attempt {try_no} failed, retrying..")
+        return getattr(self, attr)
+
+    def load_gaia_astrometry(self, force=False, max_retries=10, from_offline=True):
+        if from_offline:
+            from .gaia import load_astrometry_offline
+            try:
+                self.gaia_astrometry = load_astrometry_offline(self.gaia_id)
+                self.did_gaia_astrometry_binning = False
+            except:
+                print('Offline loading failed')
+            if len(self.gaia_astrometry) == 0:
+                print('Offline data was empty')
+                return self._load_gaia_epoch("gaia_astrometry", "EPOCH_ASTROMETRY", force=True)
+            return self.gaia_astrometry
+        return self._load_gaia_epoch("gaia_astrometry", "EPOCH_ASTROMETRY", force=force)
+
+    def load_gaia_rv(self, double_lined=False, include_in_rvs=True, force=False, max_retries=10):
+        if double_lined:
+            return self._load_gaia_epoch("gaia_rv_sb2", "EPOCH_PARAMETERS_RVS_DOUBLE", force=force, max_retries=max_retries)
+        rvs = self._load_gaia_epoch(
+            "gaia_rv", "EPOCH_PARAMETERS_RVS_SINGLE", force=force, max_retries=max_retries)
+        keep = np.ma.filled(
+            rvs["rv_validity_flag"]
+            & np.isfinite(rvs["obs_time_rv"])
+            & np.isfinite(rvs["radial_velocity"])
+            & np.isfinite(rvs["radial_velocity_error"])
+            & (rvs["radial_velocity_error"] > 0),
+            False,
+        )
+        print(f"Removing {keep}")
+        rv_clean = rvs[keep]
+        if include_in_rvs:
+            from astropy.time import Time
+            df = rvs.to_pandas().copy()
+            t = Time(2_455_197.5 +
+                     df["obs_time_rv"], format="jd", scale="tcb")
+            gaia_rjd = t.tdb.jd - 2_400_000.0
+
+            df['rjd'] = gaia_rjd
+            df['instrument_name'] = 'gaia'
+            df['rv'] = df['radial_velocity']*1000
+            df['rv_err'] = df['radial_velocity_error']*1000
+            df['drs_id'] = 'gaia'
+            df = df[['rjd', 'instrument_name', 'rv', 'rv_err', 'drs_id']]
+
+            self.rv_data = pd.concat([self.rv_data, df])
+            self.rv_data = self.rv_data.sort_values(by='rjd')
+        return rvs
+
+    def load_gaia_photometry(self, force=False, max_retries=10):
+        return self._load_gaia_epoch("gaia_photometry", "EPOCH_PHOTOMETRY", force=force, max_retries=max_retries)

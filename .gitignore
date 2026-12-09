@@ -7,3 +7,4 @@
 *.egg-info/
 test.py
 server_config.py
+src/warp/data/cascades_epoch_astrometry.parquet

@@ -35,7 +35,7 @@ prob_type2 = {
     'HD47001': 3/2
 
 }
-prob_type3 = ['HD175219', 'HD132905']
+prob_type3 = ['HD175219', 'HD132905', 'HD123151']
 harps_targets = ['HD112410', 'HD8651', 'HD60666', 'HD79202', 'HD67929',
                  'HD207229', 'HD189080', 'HD126093', 'HD69674', 'HD212953', 'HD215104']
 
@@ -47,12 +47,9 @@ def load_star_params():
     Returns:
         pd.DataFrame: DataFrame containing stellar parameters.
     """
-    # Assuming the CSV file is named 'star_params.csv' and is in the same directory
-    cols = ['HD', 'Stype', 'V', 'V_e', 'B-V', 'B-V_e', 'BC', 'BC_e', 'pi', 'pi_e', 'd', 'd_e', 'd_E', 'Mv', 'Mv_e', 'Bp-Rp', 'Bp-Rp_e',
-            'G', 'G_e', 'Teff', 'Teff_err', 'logg', 'logg_e', 'feh', 'feh_e', 'Mstar', 'Mstar_e', 'Lstar', 'Lstar_e', 'Rstar', 'Rstar_e']
-    file_path = os.path.join(os.path.dirname(__file__), "data", "cascades.dat")
-    df = pd.read_csv(file_path, sep='\s+', on_bad_lines='skip', names=cols)
-    df['HD'] = np.array(['HD'+str(c) for c in df['HD']])
+    file_path = os.path.join(os.path.dirname(
+        __file__), "data", "cascades_ottoni.csv")
+    df = pd.read_csv(file_path, dtype={'dr3_id': 'str'})
     return df
 
 

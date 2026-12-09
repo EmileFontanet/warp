@@ -16,6 +16,7 @@ ins_colors = {
     'CORALIE07-NDRS': 'gold',
     'CORALIE14-NDRS': 'darkblue',
     'CORALIE24-NDRS': 'mediumaquamarine',
+    'gaia': 'darkblue',
     'default': 'tab:cyan'
 }
 
@@ -28,6 +29,7 @@ def plot_rv(rv_data, ax=None, fig=None, star_name=None, save_fig=False, show_plo
             ins_mask = (rv_data['instrument_name'] == ins) & (
                 rv_data['drs_id'] == drs)
             color = ins_colors.get(ins, ins_colors['default'])
+            print(f'plotting {ins_mask.sum()} points for {ins}')
             ax.errorbar(rv_data.loc[ins_mask, 'rjd'],
                         rv_data.loc[ins_mask, 'rv'],
                         yerr=rv_data.loc[ins_mask, 'rv_err'],
@@ -50,7 +52,7 @@ def plot_rv_keplerian_fit(rv_data, rv_model, ax=None, fig=None, star_name=None,
                           save_fig=False, show_plot=False, date_format='rjd', legend=True, **kwargs):
     if ax is None:
         fig, ax = plt.subplots(figsize=kwargs.get('figsize', (10, 6)))
-
+    total_err = np.sqrt(rv_model.cov.A)
     for ins in rv_data['instrument_name'].unique():
         ins_mask = rv_data['instrument_name'] == ins
         color = ins_colors.get(ins, ins_colors['default'])
@@ -70,9 +72,10 @@ def plot_rv_keplerian_fit(rv_data, rv_model, ax=None, fig=None, star_name=None,
         elif date_format == 'rjd':
             time_vals = rv_data.loc[ins_mask, 'rjd']
             ax.set_xlabel('Date')
+        print(offset)
         ax.errorbar(time_vals,
                     rv_data.loc[ins_mask, 'rv'] - offset,
-                    yerr=rv_data.loc[ins_mask, 'rv_err'],
+                    yerr=total_err[ins_mask],
                     fmt='o', label=ins, color=color, alpha=0.7,
                     capsize=2, ms=2, **kwargs)
     # Plot model
@@ -145,6 +148,7 @@ def plot_phase_fold(
     data_alpha_wrap=0.25,
     model_color="black",
     model_lw=1.5,
+    phase_bin=15
 ):
     """
     Plot the phase-folded RV curve of a single Keplerian planet.
@@ -308,6 +312,15 @@ def plot_phase_fold(
                 markersize=6,
                 rasterized=True,
             )
+    if phase_bin:
+        bins = np.linspace(0, 360, phase_bin+1)
+        ib = np.digitize(M, bins)-1
+        for j in range(phase_bin):
+            s = ib == j
+            if s.any():
+                w = 1/sig[s]**2
+                ax.errorbar(np.average(M[s], weights=w), np.average(res_planet[s], weights=w),
+                            yerr=np.sqrt(1/w.sum()), fmt='o', color='k', mfc='white', zorder=10)
 
     ax.axhline(0, ls="--", lw=1, color="k", alpha=0.3)
     ax.set_xlim(-phase_pad, 360 + phase_pad)
