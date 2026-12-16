@@ -43,6 +43,7 @@ class Star:
         self.set_ndrs_as_ins = set_ndrs_as_ins
         self.bad_points = pd.DataFrame()
         self.simbad_table = simbad_table
+        self._ids = None
         self.verbose = verbose
         self.latest_pipeline = latest_pipeline
         self.remove_negative_erv = remove_negative_erv
@@ -68,13 +69,23 @@ class Star:
                 [s.adjust_means(verbose=verbose) for s in self.stars]
         if isinstance(name, str) and load_gaia_astrometry:
             self.load_gaia_astrometry()
-        self._ids = None
         return
 
     def load_ids(self):
         from .simbad import get_ids
+
+        df = self.simbad_table
+        if df is not None and "ids" in df.columns:
+            name = self.name.replace(" ", "").upper()
+
+            for value in df["ids"].dropna():
+                ids = [x.strip() for x in value.split("|")]
+
+                if name in [x.replace(" ", "").upper() for x in ids]:
+                    self._ids = ids
+                    return
+
         self._ids = get_ids(self.name)
-        return
 
     def load_from_table(self, rv_data, filter_columns=True,
                         filter_pipeline=True,
@@ -207,9 +218,21 @@ class Star:
         self.rv_data = self.rv_data[kept_cols].copy()
         return
 
-    def fit_astro_model(self):
-
-        return
+    def fit_astro_model(self, N_pla=1, instrument='both', min_period=15, fit_ins_jitter=False):
+        from .kepmodel_wrapper import astrometric_model
+        if instrument in ['gaia', 'both'] and not self.did_gaia_astrometry_binning:
+            self.bin_gaia_astrometry()
+        if instrument == 'hip':
+            pass
+        elif instrument == 'gaia':
+            self.astro_model = astrometric_model(
+                self.gaia_astrometry, instrument='gaia', N_pla=N_pla, min_period=min_period, fit_ins_jitter=fit_ins_jitter)
+        elif instrument == 'both':
+            astro_data = dict(hip=self.hip_astrometry,
+                              gaia=self.gaia_astrometry)
+            self.astro_model = astrometric_model(
+                astro_data, instrument='both', N_pla=N_pla, min_period=min_period, fit_ins_jitter=fit_ins_jitter)
+        return self.astro_model
 
     def fit_astro_rv_model(self, hip_jitter=0, gaia_jitter=0, astro_instrument='hip', epoch_rjd=None, N_pla=3, n_lin=0, stellar_jitter=0, fap_threshold=1e-3, periods_init=[],
                            fix_cor_offsets=False, verbose=True, fit_param=["P", "Marg0", "as", "e", "w", "i", "bigw"], fit_ins_jitter=False,
@@ -245,7 +268,7 @@ class Star:
                 periods_init=periods_init,
                 fix_cor_offsets=fix_cor_offsets,
                 fit_param=fit_param,
-                fit_ins_jitter=fit_ins_jitter,
+                fit_rv_ins_jitter=fit_ins_jitter,
                 ref_epoch=ref_epoch,
                 fit_stellar_jitter=fit_stellar_jitter,
                 verbose=verbose,
@@ -270,8 +293,12 @@ class Star:
                 verbose=verbose,
                 fwhm=fwhm,
                 bis=bis,
-                fit_astro_ins_jitter=fit_astro_ins_jitter)
-        return full_model
+                fit_astro_ins_jitter=fit_astro_ins_jitter,
+                min_period=min_period)
+        self.astro_rv_model = full_model
+        # self.rv_model = rv_model
+        # self.astro_model = astro_model
+        return full_model  # , rv_model, astro_model
 
     def compute_periodogram(self, min_period=None, max_period=None):
         from .tseries import gls_periodogram
@@ -315,7 +342,8 @@ class Star:
     def load_hip_astrometry(self):
         from .dace import load_hipparcos_astrometry
         if self._hip_astrometry is None:
-            self._hip_astrometry = load_hipparcos_astrometry(self.name)
+            self._hip_astrometry = load_hipparcos_astrometry(
+                self.name, hip_id=self.hip_id)
         return
 
     def load_gaia_nss(self, release=4):
@@ -730,6 +758,14 @@ class Star:
         return int(id) if len(id) > 0 else None
 
     @property
+    def hip_id(self):
+        return next(
+            (int(x.split()[1]) for x in self.ids
+             if x.startswith("HIP ")),
+            None
+        )
+
+    @property
     def tic_id(self):
         if self._ids is None:
             self.load_ids()
@@ -768,14 +804,34 @@ class Star:
                     print(f"Attempt {try_no} failed, retrying..")
         return getattr(self, attr)
 
-    def load_gaia_astrometry(self, force=False, max_retries=10, from_offline=True):
+    def load_gaia_astrometry(self, force=False, max_retries=10, from_offline=True, full_columns=False, use_nss_tools=True):
+        if use_nss_tools:
+            from .gaia import epoch_astrometry_binning_nss
+            if from_offline:
+                from .gaia import load_astrometry_offline
+                self.gaia_astrometry = load_astrometry_offline(
+                    self.gaia_id, full_columns=True
+                )
+                self.did_gaia_astrometry_binning = False
+                if len(self.gaia_astrometry) == 0:
+                    print('Offline data was empty')
+                    self._load_gaia_epoch(
+                        "gaia_astrometry", "EPOCH_ASTROMETRY", force=True)
+            else:
+                self.gaia_astrometry = self._load_gaia_epoch(
+                    "gaia_astrometry", "EPOCH_ASTROMETRY", force=force)
+            self.raw_gaia_astrometry = self.gaia_astrometry.copy()
+            self.gaia_astrometry = epoch_astrometry_binning_nss(
+                self.gaia_astrometry)
+            self.did_gaia_astrometry_binning = True
+            return self.gaia_astrometry
+
         if from_offline:
             from .gaia import load_astrometry_offline
-            try:
-                self.gaia_astrometry = load_astrometry_offline(self.gaia_id)
-                self.did_gaia_astrometry_binning = False
-            except:
-                print('Offline loading failed')
+            self.gaia_astrometry = load_astrometry_offline(
+                self.gaia_id, full_columns=True
+            )
+            self.did_gaia_astrometry_binning = False
             if len(self.gaia_astrometry) == 0:
                 print('Offline data was empty')
                 return self._load_gaia_epoch("gaia_astrometry", "EPOCH_ASTROMETRY", force=True)

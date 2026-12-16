@@ -64,6 +64,8 @@ def plot_rv_keplerian_fit(rv_data, rv_model, ax=None, fig=None, star_name=None,
                 rv_model.get_param('lin.rv_CORALIE_offset')
         elif hasattr(rv_model, 'fixed_offsets') and 'CORALIE14' in ins:
             offset = rv_model.get_param('lin.rv_CORALIE_offset')
+        elif hasattr(rv_model, 'fixed_offsets') and ins not in rv_model.fixed_offsets:
+            offset = rv_model.get_param(f"lin.rv_{ins}_offset")
         else:
             offset = 0.0
         if date_format == 'datetime':

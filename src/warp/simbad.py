@@ -4,6 +4,16 @@ import astropy.units as u
 import logging
 
 
+def get_simbad_table(names):
+    Simbad = select_simbad_server()
+    Simbad.reset_votable_fields()
+    Simbad.add_votable_fields(
+        'pmra', 'pmdec', 'ra', 'dec',
+        'plx_value', 'main_id', 'ids'
+    )
+    return Simbad.query_objects(names).to_pandas()
+
+
 def select_simbad_server(timeout=10):
     import requests
     from astropy.table import Table
@@ -76,14 +86,6 @@ def query_simbad(name, verbose=True):
         "main_id": result['main_id'][0],
         "oid": result['oid'][0],
     }
-
-
-def get_simbad_table(names):
-    from astroquery.simbad import Simbad
-    Simbad.reset_votable_fields()
-    Simbad.add_votable_fields('pmra', 'pmdec', 'ra',
-                              'dec', 'plx_value', 'main_id')
-    return Simbad.query_objects(names).to_pandas()
 
 
 def get_ids(star):

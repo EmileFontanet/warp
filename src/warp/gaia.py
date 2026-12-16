@@ -243,20 +243,47 @@ def gaia_astrometry_binning(astrometry_table, rjd_offset=2_400_000.0):
     return data.sort_values("rjd", ignore_index=True)
 
 
-def load_astrometry_offline(gaia_id):
+def load_astrometry_offline(gaia_id, full_columns=False):
     import os
     import pyarrow.parquet as pq
     file_path = os.path.join(os.path.dirname(
         __file__), "data", "cascades_epoch_astrometry.parquet")
-    astrometry = pq.read_table(
-        file_path,
-        filters=[("source_id", "=", gaia_id)],
-        columns=[
-            "source_id", "transit_id",
-            "obs_time_tcb", "obs_time_bary_corr", "scan_pos_angle",
-            "centroid_pos_al", "centroid_pos_error_al", "used_by_agis_al", "blended", "parallax_factor_al"
-        ],
-        thrift_string_size_limit=256 * 1024**2,
-        thrift_container_size_limit=10_000_000,
-    )
+    if full_columns == False:
+        astrometry = pq.read_table(
+            file_path,
+            filters=[("source_id", "=", gaia_id)],
+            columns=[
+                "source_id", "transit_id",
+                "obs_time_tcb", "obs_time_bary_corr", "scan_pos_angle",
+                "centroid_pos_al", "centroid_pos_error_al", "used_by_agis_al", "blended", "parallax_factor_al"
+            ],
+            thrift_string_size_limit=256 * 1024**2,
+            thrift_container_size_limit=10_000_000,
+        )
+    else:
+        astrometry = pq.read_table(
+            file_path,
+            filters=[("source_id", "=", gaia_id)],
+            thrift_string_size_limit=256 * 1024**2,
+            thrift_container_size_limit=10_000_000,
+        )
     return astrometry.to_pandas()
+
+
+def epoch_astrometry_binning_nss(raw):
+    import pandas as pd
+    from astropy.time import Time
+    from nsstoolsdr4 import create_binned_epoch_astrometry
+
+    b = create_binned_epoch_astrometry(raw)
+    t = Time(b.time_jd, format="jd", scale="tcb").tdb
+
+    gaia = pd.DataFrame({
+        "transit_id": b.transit_id,
+        "rjd": (t.jd1 - 2_400_000.0) + t.jd2,
+        "centroid_pos_al": b.pos_al,
+        "centroid_pos_error_al": b.pos_al_err,
+        "scan_pos_angle": b.scan_angle,
+        "parallax_factor_al": b.parallax_factor,
+    }).sort_values("rjd", ignore_index=True)
+    return gaia

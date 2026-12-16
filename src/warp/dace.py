@@ -170,7 +170,7 @@ def get_dace_id(star, verbose=True, skip_ndrs=True, instrument=None):
         f'Could not find DACE ID for star {star.name} with any known name.')
 
 
-def load_hipparcos_astrometry(star):
+def load_hipparcos_astrometry(star, hip_id=None):
     """Loads HIPPARCOS astrometry from dace_query. 
     As Simbad has faced issues, this tries a first request,
     and falls back to other servers in case the main Simbad is down
@@ -178,19 +178,28 @@ def load_hipparcos_astrometry(star):
         star (str): Star's name
     """
     from dace_query.astrometry import Astrometry
+    from unittest.mock import patch
+    if hip_id is not None:
+        with patch.object(
+            Astrometry, "_simbad_id_check",
+            return_value=("HIP", str(hip_id))
+        ):
+            return Astrometry.get_hipparcos_timeseries(
+                star, output_format="pandas"
+            )
+
     try:
         astrometry_data = Astrometry.get_hipparcos_timeseries(
             star, output_format="pandas"
         )
-    except:
+    except Exception:
         from .simbad import select_simbad_server
-        from unittest.mock import patch
         Simbad = select_simbad_server()
         with patch("dace_query.astrometry.astrometry.SimbadClass", return_value=Simbad):
             astrometry_data = Astrometry.get_hipparcos_timeseries(
                 star, output_format="pandas"
             )
-        return astrometry_data
+    return astrometry_data
 
 
 def mad_clip(data, threshold=5, n_iter=3, verbose=True):
