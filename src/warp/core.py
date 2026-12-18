@@ -218,7 +218,7 @@ class Star:
         self.rv_data = self.rv_data[kept_cols].copy()
         return
 
-    def fit_astro_model(self, N_pla=1, instrument='both', min_period=15, fit_ins_jitter=False):
+    def fit_astro_model(self, N_pla=1, instrument='both', min_period=15, fit_ins_jitter=False, gaia_jitter=0, fap_threshold=1e-3):
         from .kepmodel_wrapper import astrometric_model
         if instrument in ['gaia', 'both'] and not self.did_gaia_astrometry_binning:
             self.bin_gaia_astrometry()
@@ -226,12 +226,13 @@ class Star:
             pass
         elif instrument == 'gaia':
             self.astro_model = astrometric_model(
-                self.gaia_astrometry, instrument='gaia', N_pla=N_pla, min_period=min_period, fit_ins_jitter=fit_ins_jitter)
+                self.gaia_astrometry, instrument='gaia', N_pla=N_pla, min_period=min_period, fit_ins_jitter=fit_ins_jitter, gaia_jitter=gaia_jitter, fap_threshold=fap_threshold)
         elif instrument == 'both':
-            astro_data = dict(hip=self.hip_astrometry,
-                              gaia=self.gaia_astrometry)
+            astro_data = self.get_hip_gaia_data()
+            # astro_data = dict(hip=self.hip_astrometry,
+            #                   gaia=self.gaia_astrometry)
             self.astro_model = astrometric_model(
-                astro_data, instrument='both', N_pla=N_pla, min_period=min_period, fit_ins_jitter=fit_ins_jitter)
+                astro_data, instrument='both', N_pla=N_pla, min_period=min_period, fit_ins_jitter=fit_ins_jitter, gaia_jitter=gaia_jitter, fap_threshold=fap_threshold)
         return self.astro_model
 
     def fit_astro_rv_model(self, hip_jitter=0, gaia_jitter=0, astro_instrument='hip', epoch_rjd=None, N_pla=3, n_lin=0, stellar_jitter=0, fap_threshold=1e-3, periods_init=[],
@@ -276,8 +277,9 @@ class Star:
                 bis=bis,
                 fit_astro_ins_jitter=fit_astro_ins_jitter)
         elif astro_instrument == 'both':
-            astro_data = dict(hip=self.hip_astrometry,
-                              gaia=self.gaia_astrometry)
+            astro_data = self.get_hip_gaia_data()
+            # astro_data = dict(hip=self.hip_astrometry,
+            #                   gaia=self.gaia_astrometry)
             full_model, rv_model, astro_model = rv_astro_model(
                 self.rv_data, astro_data, gaia_jitter=gaia_jitter, hip_jitter=hip_jitter, astro_instrument=astro_instrument, epoch_rjd=epoch_rjd,
                 N_pla=N_pla,
@@ -637,20 +639,54 @@ class Star:
         return
 
     def bin_gaia_astrometry(self, force=False):
-        from .gaia import gaia_astrometry_binning
+        from .gaia import gaia_astrometry_binning, epoch_astrometry_binning_nss
         if self.gaia_astrometry is None:
             self.load_gaia_astrometry()
         if self.did_gaia_astrometry_binning and not force:
             print('Binning already done')
             return
         elif self.did_gaia_astrometry_binning and force:
-            self.gaia_astrometry = gaia_astrometry_binning(
+            self.gaia_astrometry = epoch_astrometry_binning_nss(
                 self.raw_gaia_astrometry)
+            # self.gaia_astrometry = gaia_astrometry_binning(
+            #     self.raw_gaia_astrometry)
             return
         self.raw_gaia_astrometry = self.gaia_astrometry.copy()
-        self.gaia_astrometry = gaia_astrometry_binning(self.gaia_astrometry)
+        self.gaia_astrometry = epoch_astrometry_binning_nss(
+            self.gaia_astrometry)
+        # self.gaia_astrometry = gaia_astrometry_binning(self.gaia_astrometry)
         self.did_gaia_astrometry_binning = True
         return
+
+    def get_hip_gaia_data(self):
+        from astroquery.vizier import Vizier
+
+        if getattr(self, "_hip_vizier", None) is None:
+            v = Vizier(
+                columns=["HIP", "RArad", "DErad"],
+                vizier_server="vizier.cfa.harvard.edu"
+            )
+            self._hip_vizier = v.query_constraints(
+                catalog="I/311/hip2",
+                HIP=int(self.hip_id)
+            )[0]
+
+        hip_ref = (
+            float(self._hip_vizier["RArad"][0]),
+            float(self._hip_vizier["DErad"][0]),
+        )
+
+        gaia_ref = (
+            float(self.raw_gaia_astrometry["ra0"].iloc[0]),
+            float(self.raw_gaia_astrometry["dec0"].iloc[0]),
+        )
+
+        return dict(
+            hip=self.hip_astrometry,
+            gaia=self.gaia_astrometry,
+            hip_ref=hip_ref,
+            gaia_ref=gaia_ref,
+        )
 
     @property
     def rv(self):

@@ -103,7 +103,7 @@ def download_points(star, instrument=None, do_secular_corr=True,
     if (do_secular_corr):
         if verbose:
             print("[INFO] Applying secular acceleration correction...")
-        results['spectro_ccf_rv'] = apply_secular_correction(
+        results['rv'] = apply_secular_correction(
             star.name,
             results['rjd'],
             results['rv'],

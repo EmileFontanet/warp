@@ -264,8 +264,17 @@ def astrometric_model(astrometric_data, epoch_rjd=None, instrument='hip', hip_ji
     elif instrument == 'both':
         if epoch_rjd is None:
             epoch_rjd = 57936.875
+
         astro_model = hip_gaia_model(
-            astrometric_data['hip'], astrometric_data['gaia'], epoch_rjd=epoch_rjd, hip_jitter=hip_jitter, gaia_jitter=gaia_jitter, fit_ins_jitter=fit_ins_jitter)
+            astrometric_data["hip"],
+            astrometric_data["gaia"],
+            epoch_rjd=epoch_rjd,
+            hip_ref=astrometric_data["hip_ref"],
+            gaia_ref=astrometric_data["gaia_ref"],
+            hip_jitter=hip_jitter,
+            gaia_jitter=gaia_jitter,
+            fit_ins_jitter=False,
+        )
     astro_model.fit()
     Pmin = min_period
     Pmax = 1e4
@@ -299,55 +308,122 @@ def astrometric_model(astrometric_data, epoch_rjd=None, instrument='hip', hip_ji
             for name, noise in astro_model.cov.term.items()
             if isinstance(noise, (term.Jitter, term.InstrumentJitter))
         ]
+        astro_model.fit()
     return astro_model
 
 
-def hip_gaia_model(hip, gaia, epoch_rjd, hip_jitter=0, gaia_jitter=0, fit_ins_jitter=True):
+def hip_gaia_model(hip, gaia, epoch_rjd, hip_ref, gaia_ref,
+                   hip_jitter=0, gaia_jitter=0, fit_ins_jitter=True):
     from kepmodel import astro
 
     hip = bin_hip_data(hip.copy())
+
     h = hip[["T_BJD", "S_MAS", "SRES", "CTH", "STH", "PARF"]].copy()
     h.columns = ["rjd", "al", "err", "cth", "sth", "pf"]
     h["rjd"] -= 2_400_000.0
 
+    # Express Hipparcos observations relative to the Gaia reference position
+    hip_alpha0, hip_delta0 = np.deg2rad(hip_ref)
+    gaia_alpha0, gaia_delta0 = np.deg2rad(gaia_ref)
+
+    rad2mas = 180 / np.pi * 3600 * 1000
+
+    dalpha = (hip_alpha0 - gaia_alpha0 + np.pi) % (2 * np.pi) - np.pi
+
+    hip_ddelta = (hip_delta0 - gaia_delta0) * rad2mas
+    hip_dalphas = dalpha * np.cos(gaia_delta0) * rad2mas
+
+    h["al"] += hip_ddelta * h["cth"] + hip_dalphas * h["sth"]
+
+    # Gaia observations
     theta = gaia["scan_pos_angle"]
+
     g = pd.DataFrame({
-        "rjd": gaia["rjd"], "al": gaia["centroid_pos_al"],
+        "rjd": gaia["rjd"],
+        "al": gaia["centroid_pos_al"],
         "err": gaia["centroid_pos_error_al"],
-        "cth": np.cos(theta), "sth": np.sin(theta),
+        "cth": np.cos(theta),
+        "sth": np.sin(theta),
         "pf": gaia["parallax_factor_al"],
     })
-    d = pd.concat([h.assign(hip=True), g.assign(hip=False)]).sort_values("rjd")
+
+    d = pd.concat(
+        [h.assign(hip=True), g.assign(hip=False)],
+        ignore_index=True
+    ).sort_values("rjd")
+
     is_hip = d["hip"].to_numpy()
     t = d["rjd"].to_numpy() - epoch_rjd
     c, s = d["cth"].to_numpy(), d["sth"].to_numpy()
 
     model = astro.AstroModel(
-        t, d["al"].to_numpy(), c, s, angular_keplerian_param=False,
+        t, d["al"].to_numpy(), c, s,
+        angular_keplerian_param=False,
         err=term.Error(d["err"].to_numpy()),
         hip_jit=term.InstrumentJitter(is_hip, hip_jitter),
         gaia_jit=term.InstrumentJitter(~is_hip, gaia_jitter),
     )
+
     if fit_ins_jitter:
-        model.fit_param += ['cov.hip_jit.sig']
-        model.fit_param += ['cov.gaia_jit.sig']
+        model.fit_param += ["cov.hip_jit.sig"]
+        model.fit_param += ["cov.gaia_jit.sig"]
 
+    # Five shared astrometric parameters
     model.add_lin(d["pf"].to_numpy(), "plx")
-
-    # Proper motion relative to each mission's reference epoch
-    hip_epoch_rjd = 51545.0 + (1991.25 - 2000) * 365.25
-    dt = np.where(is_hip, d["rjd"].to_numpy() - hip_epoch_rjd, t) / 365.25
-
-    model.add_lin(dt * c, "mu_delta")
-    model.add_lin(dt * s, "mu_alpha")
-
-    # Independent positional offsets
-    for mission, mask in (("hip", is_hip), ("gaia", ~is_hip)):
-        model.add_lin(mask * c, f"{mission}_delta")
-        model.add_lin(mask * s, f"{mission}_alpha")
+    model.add_lin(c, "delta")
+    model.add_lin(s, "alpha")
+    model.add_lin(t / 365.25 * c, "mu_delta")
+    model.add_lin(t / 365.25 * s, "mu_alpha")
 
     model.is_hip = is_hip
+
     return model
+# def hip_gaia_model(hip, gaia, epoch_rjd, hip_jitter=0, gaia_jitter=0, fit_ins_jitter=True):
+#     from kepmodel import astro
+
+#     hip = bin_hip_data(hip.copy())
+#     h = hip[["T_BJD", "S_MAS", "SRES", "CTH", "STH", "PARF"]].copy()
+#     h.columns = ["rjd", "al", "err", "cth", "sth", "pf"]
+#     h["rjd"] -= 2_400_000.0
+
+#     theta = gaia["scan_pos_angle"]
+#     g = pd.DataFrame({
+#         "rjd": gaia["rjd"], "al": gaia["centroid_pos_al"],
+#         "err": gaia["centroid_pos_error_al"],
+#         "cth": np.cos(theta), "sth": np.sin(theta),
+#         "pf": gaia["parallax_factor_al"],
+#     })
+#     d = pd.concat([h.assign(hip=True), g.assign(hip=False)]).sort_values("rjd")
+#     is_hip = d["hip"].to_numpy()
+#     t = d["rjd"].to_numpy() - epoch_rjd
+#     c, s = d["cth"].to_numpy(), d["sth"].to_numpy()
+
+#     model = astro.AstroModel(
+#         t, d["al"].to_numpy(), c, s, angular_keplerian_param=False,
+#         err=term.Error(d["err"].to_numpy()),
+#         hip_jit=term.InstrumentJitter(is_hip, hip_jitter),
+#         gaia_jit=term.InstrumentJitter(~is_hip, gaia_jitter),
+#     )
+#     if fit_ins_jitter:
+#         model.fit_param += ['cov.hip_jit.sig']
+#         model.fit_param += ['cov.gaia_jit.sig']
+
+#     model.add_lin(d["pf"].to_numpy(), "plx")
+
+#     # Proper motion relative to each mission's reference epoch
+#     hip_epoch_rjd = 51545.0 + (1991.25 - 2000) * 365.25
+#     dt = np.where(is_hip, d["rjd"].to_numpy() - hip_epoch_rjd, t) / 365.25
+
+#     model.add_lin(dt * c, "mu_delta")
+#     model.add_lin(dt * s, "mu_alpha")
+
+#     # Independent positional offsets
+#     for mission, mask in (("hip", is_hip), ("gaia", ~is_hip)):
+#         model.add_lin(mask * c, f"{mission}_delta")
+#         model.add_lin(mask * s, f"{mission}_alpha")
+
+#     model.is_hip = is_hip
+#     return model
 
 
 def bic(model):

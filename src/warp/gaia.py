@@ -274,7 +274,8 @@ def epoch_astrometry_binning_nss(raw):
     import pandas as pd
     from astropy.time import Time
     from nsstoolsdr4 import create_binned_epoch_astrometry
-
+    if not isinstance(raw, pd.DataFrame):
+        raw = raw.to_pandas().copy()
     b = create_binned_epoch_astrometry(raw)
     t = Time(b.time_jd, format="jd", scale="tcb").tdb
 
